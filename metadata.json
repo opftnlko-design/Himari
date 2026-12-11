@@ -1,0 +1,6 @@
+{
+  "name": "Himari",
+  "description": "Fully automated manga translation and reading platform. Load manga page URLs, detect languages, and perform high-quality in-place translation directly on images.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

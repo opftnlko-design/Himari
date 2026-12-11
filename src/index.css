@@ -1,0 +1,231 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Fredoka", system-ui, -apple-system, sans-serif;
+  --font-sans: "Nunito", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  :root {
+    --hm-bg: #fff3df;
+    --hm-card: #fffaf1;
+    --hm-ink: #3a2430;
+    --hm-muted: #6b5560;
+    --hm-drop: #ffeccb;
+  }
+
+  html.dark {
+    --hm-bg: #1e141a;
+    --hm-card: #2a1d24;
+    --hm-ink: #fff3df;
+    --hm-muted: #c9b4bf;
+    --hm-drop: #35252e;
+  }
+
+  html,
+  body {
+    font-family: var(--font-sans);
+    -webkit-tap-highlight-color: transparent;
+    background-color: var(--hm-bg);
+    color: var(--hm-ink);
+    overflow-x: hidden;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: var(--font-display);
+  }
+}
+
+/* Neo-brutalist sketchbook surfaces matching the reference */
+.hm-sk {
+  border: 3px solid #3a2430;
+  box-shadow: 5px 5px 0 #3a2430;
+}
+
+html.dark .hm-sk {
+  border-color: #f4dfca;
+  box-shadow: 5px 5px 0 #0d080b;
+}
+
+.hm-sk-sm {
+  border: 2.5px solid #3a2430;
+  box-shadow: 3px 3px 0 #3a2430;
+}
+
+html.dark .hm-sk-sm {
+  border-color: #f4dfca;
+  box-shadow: 3px 3px 0 #0d080b;
+}
+
+.hm-sk-lg {
+  border: 3px solid #3a2430;
+  box-shadow: 6px 6px 0 #3a2430;
+}
+
+html.dark .hm-sk-lg {
+  border-color: #f4dfca;
+  box-shadow: 6px 6px 0 #0d080b;
+}
+
+.hm-btn {
+  border: 2.5px solid #3a2430;
+  box-shadow: 3px 3px 0 #3a2430;
+  transition: transform 0.14s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.hm-btn:hover:not(:disabled) {
+  transform: translate(-1px, -1px);
+  box-shadow: 4px 4px 0 #3a2430;
+}
+
+.hm-btn:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 #3a2430;
+}
+
+html.dark .hm-btn {
+  border-color: #f4dfca;
+  box-shadow: 3px 3px 0 #0d080b;
+}
+
+html.dark .hm-btn:hover:not(:disabled) {
+  box-shadow: 4px 4px 0 #0d080b;
+}
+
+html.dark .hm-btn:active:not(:disabled) {
+  box-shadow: 1px 1px 0 #0d080b;
+}
+
+/* Custom neo-brutalist range slider */
+input[type="range"].hm-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 10px;
+  border-radius: 9999px;
+  border: 2px solid #3a2430;
+  background: #fff3df;
+  cursor: pointer;
+}
+
+input[type="range"].hm-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  border: 2.5px solid #3a2430;
+  background: #ffffff;
+  box-shadow: 2px 2px 0 #3a2430;
+  cursor: pointer;
+}
+
+html.dark input[type="range"].hm-range {
+  border-color: #f4dfca;
+  background: #1e141a;
+}
+
+html.dark input[type="range"].hm-range::-webkit-slider-thumb {
+  border-color: #3a2430;
+  background: #ffc93c;
+  box-shadow: 2px 2px 0 #0d080b;
+}
+
+/* Animated sun mascot & floating pastel blobs */
+@keyframes hm-bob {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-7px); }
+}
+
+@keyframes hm-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes hm-drift {
+  0%, 100% { transform: translate(0, 0) scale(1); }
+  50% { transform: translate(12px, -10px) scale(1.04); }
+}
+
+@keyframes hm-blink {
+  0%, 92%, 100% { transform: scaleY(1); }
+  96% { transform: scaleY(0.12); }
+}
+
+@keyframes hm-wig {
+  0%, 100% { transform: rotate(-2deg); }
+  50% { transform: rotate(2deg); }
+}
+
+@keyframes hm-stripes {
+  to { background-position: 24px 0; }
+}
+
+.hm-boot-stripes {
+  background-image: repeating-linear-gradient(
+    45deg,
+    rgba(255, 255, 255, 0.32) 0,
+    rgba(255, 255, 255, 0.32) 6px,
+    transparent 6px,
+    transparent 12px
+  );
+  background-size: 24px 24px;
+  animation: hm-stripes 1.1s linear infinite;
+}
+
+.hm-anim-bob {
+  animation: hm-bob 3.6s ease-in-out infinite;
+}
+
+.hm-anim-spin {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: hm-spin 22s linear infinite;
+}
+
+.hm-anim-drift {
+  animation: hm-drift 9s ease-in-out infinite;
+}
+
+.hm-anim-blink {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: hm-blink 4.2s ease-in-out infinite;
+}
+
+.hm-anim-wig {
+  animation: hm-wig 3.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hm-anim-bob,
+  .hm-anim-spin,
+  .hm-anim-drift,
+  .hm-anim-blink,
+  .hm-anim-wig,
+  .hm-boot-stripes {
+    animation: none !important;
+  }
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(58, 36, 48, 0.25);
+  border-radius: 9999px;
+}
+
+html.dark ::-webkit-scrollbar-thumb {
+  background: rgba(255, 243, 223, 0.25);
+}
