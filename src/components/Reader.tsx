@@ -76,6 +76,11 @@ const BubbleTextOverlay: React.FC<BubbleTextOverlayProps> = ({
     const span = textRef.current;
     if (!container || !span) return;
 
+    let disposed = false;
+    let rafA = 0;
+    let rafB = 0;
+    let settleTimer: number | undefined;
+
     const fitText = () => {
       if (container.clientWidth <= 4 || container.clientHeight <= 4) return;
 
@@ -141,22 +146,46 @@ const BubbleTextOverlay: React.FC<BubbleTextOverlayProps> = ({
       setFittedSize(best);
     };
 
-    fitText();
+    // A layout effect or ResizeObserver can fire while a sidebar is animating
+    // or before the page image has decoded to its final size. Fitting once at
+    // that moment can leave the translated text overflowing the bubble, so
+    // re-check after the frame and once more after the resize settles.
+    const scheduleFit = () => {
+      if (disposed) return;
+      if (rafA) cancelAnimationFrame(rafA);
+      if (rafB) cancelAnimationFrame(rafB);
+      if (settleTimer !== undefined) window.clearTimeout(settleTimer);
+      rafA = window.requestAnimationFrame(() => {
+        rafB = window.requestAnimationFrame(() => {
+          if (!disposed) fitText();
+        });
+      });
+      settleTimer = window.setTimeout(() => {
+        if (!disposed) fitText();
+      }, 220);
+    };
 
-    const observer = new ResizeObserver(fitText);
+    fitText();
+    scheduleFit();
+
+    const observer = new ResizeObserver(() => scheduleFit());
     observer.observe(container);
 
     // Re-fit once webfonts finish loading: measuring with a fallback font can
     // otherwise leave the final text slightly too large or too small.
-    let cancelled = false;
     const onFontsLoaded = () => {
-      if (!cancelled) fitText();
+      if (disposed) return;
+      fitText();
+      scheduleFit();
     };
     document.fonts?.ready.then(onFontsLoaded).catch(() => {});
     document.fonts?.addEventListener?.("loadingdone", onFontsLoaded);
 
     return () => {
-      cancelled = true;
+      disposed = true;
+      if (rafA) cancelAnimationFrame(rafA);
+      if (rafB) cancelAnimationFrame(rafB);
+      if (settleTimer !== undefined) window.clearTimeout(settleTimer);
       observer.disconnect();
       document.fonts?.removeEventListener?.("loadingdone", onFontsLoaded);
     };
