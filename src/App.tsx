@@ -68,6 +68,10 @@ const LANGUAGE_NAME_MAP: Record<string, string> = {
   nl: "Dutch",
 };
 
+const LANGUAGE_NAME_TO_CODE: Record<string, string> = Object.fromEntries(
+  Object.entries(LANGUAGE_NAME_MAP).map(([code, name]) => [name, code])
+);
+
 export default function App() {
   const [pages, setPages] = useState<MangaPage[]>([]);
   const [activePageId, setActivePageId] = useState<string | null>(null);
@@ -107,6 +111,10 @@ export default function App() {
   const chapterRunTokenRef = useRef<number | null>(null);
   const preparedSourcesRef = useRef<Map<string, string>>(new Map());
   const pagesRef = useRef<MangaPage[]>([]);
+  // Once the first page of a chapter auto-detects its language, reuse that
+  // language for the rest of the chapter. This avoids running multilingual OCR
+  // probes on every single page (much faster on small free-tier servers).
+  const lockedSourceRef = useRef<string | null>(null);
   pagesRef.current = pages;
 
   // Track responsive breakpoint for sidebar vs modal Control Desk
@@ -269,11 +277,16 @@ export default function App() {
 
             if (batchTokenRef.current !== token || controller.signal.aborted) return;
 
+            // Auto mode: reuse the language detected on the first completed
+            // page of this chapter instead of re-detecting on every page.
+            const requestSourceLanguage =
+              srcLang === "auto" ? lockedSourceRef.current || "auto" : srcLang;
+
             const requestPromise = requestPageTranslation(
               {
                 imageBase64: imageSource,
                 targetLanguage: langName,
-                sourceLanguage: srcLang,
+                sourceLanguage: requestSourceLanguage,
               },
               { signal: controller.signal, priority: pagePriority }
             );
@@ -302,6 +315,13 @@ export default function App() {
 
             const result = await response.json();
             if (batchTokenRef.current !== token) return;
+
+            if (srcLang === "auto") {
+              const detectedCode = LANGUAGE_NAME_TO_CODE[result.detectedLanguage];
+              if (detectedCode && detectedCode !== "auto") {
+                lockedSourceRef.current = detectedCode;
+              }
+            }
 
             const textBlocks: TextBlock[] = (result.textBlocks || []).map(
               (block: any, idx: number) => ({
@@ -366,18 +386,19 @@ export default function App() {
       };
 
       try {
-        const firstPageWorker = worker(1);
+        const workerCount = Math.max(
+          1,
+          Math.min(PAGE_CONCURRENCY, targetPages.length)
+        );
+        // With two or more workers page 1 runs alone for a moment so it keeps
+        // its head start. With a single worker it must continue through the
+        // whole chapter; otherwise pages 2..N would never be dispatched.
+        const firstPageWorker = worker(
+          workerCount > 1 ? 1 : Number.POSITIVE_INFINITY
+        );
         const remainingWorkers = firstPageReady.then(() =>
           Promise.all(
-            Array.from(
-              {
-                length: Math.max(
-                  0,
-                  Math.min(PAGE_CONCURRENCY, targetPages.length) - 1
-                ),
-              },
-              () => worker()
-            )
+            Array.from({ length: Math.max(0, workerCount - 1) }, () => worker())
           )
         );
         await Promise.all([firstPageWorker, remainingWorkers]);
@@ -419,6 +440,7 @@ export default function App() {
       }
 
       const token = ++batchTokenRef.current;
+      lockedSourceRef.current = null;
       // Include every page that is not already translated, including pages that
       // were mid-flight when the previous batch got cancelled, so nothing is
       // left permanently stuck in the queue.
@@ -474,6 +496,7 @@ export default function App() {
 
   const handleChangeSourceLanguage = (nextSrc: string) => {
     setSourceLanguage(nextSrc);
+    lockedSourceRef.current = null;
     if (pagesRef.current.length > 0) {
       handleTriggerTranslationAll(nextSrc, targetLanguage);
     }

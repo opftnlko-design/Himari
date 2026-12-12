@@ -1,7 +1,14 @@
 import { MangaPage } from "../types";
 
 /** Keep this in sync with the client worker count in App.tsx. */
-export const PAGE_CONCURRENCY = 4;
+const configuredPageConcurrency = Number.parseInt(
+  String(import.meta.env.VITE_PAGE_CONCURRENCY || ""),
+  10
+);
+export const PAGE_CONCURRENCY =
+  Number.isFinite(configuredPageConcurrency) && configuredPageConcurrency > 0
+    ? Math.min(8, configuredPageConcurrency)
+    : 4;
 
 /** Conservative cold-start estimate before the first page has finished. */
 export const DEFAULT_PAGE_DURATION_MS = 8000;
