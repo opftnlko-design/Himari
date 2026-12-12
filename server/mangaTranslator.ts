@@ -93,11 +93,26 @@ const OCR_WORKER_POOL_SIZE =
       ? 2
       : 1;
 
+// Every loaded Tesseract language costs tens of megabytes of RSS. Small hosts
+// (for example a 512 MB free instance) must cap how many language models stay
+// resident at once; the least recently used idle pool is released when a new
+// language is needed. Defaults to 5 so larger self-hosted machines keep every
+// language warm.
+const configuredMaxOcrLangs = Number.parseInt(
+  process.env.HIMARI_MAX_OCR_LANGS || "",
+  10
+);
+const MAX_OCR_LANG_POOLS =
+  Number.isFinite(configuredMaxOcrLangs) && configuredMaxOcrLangs > 0
+    ? configuredMaxOcrLangs
+    : 5;
+
 interface TessWorkerPool {
   workers: Array<Promise<Worker> | undefined>;
   queues: Array<Promise<unknown>>;
   pending: number[];
   ready: boolean[];
+  lastUsed: number;
 }
 
 const workerPools = new Map<string, TessWorkerPool>();
@@ -112,14 +127,63 @@ function getWorkerPool(lang: string): TessWorkerPool {
       queues: Array.from({ length: OCR_WORKER_POOL_SIZE }, () => Promise.resolve()),
       pending: new Array(OCR_WORKER_POOL_SIZE).fill(0),
       ready: new Array(OCR_WORKER_POOL_SIZE).fill(false),
+      lastUsed: Date.now(),
     };
     workerPools.set(lang, pool);
   }
   return pool;
 }
 
+async function terminateWorkerPool(pool: TessWorkerPool): Promise<void> {
+  await Promise.allSettled(
+    pool.workers.map(async (workerPromise) => {
+      if (!workerPromise) return;
+      try {
+        const worker = await workerPromise;
+        await worker.terminate();
+      } catch {
+        // Worker never started or was already terminated.
+      }
+    })
+  );
+}
+
+/**
+ * Frees the least recently used idle language pool so a new language can be
+ * loaded without exceeding the configured resident-model budget.
+ */
+function evictIdlePoolsBeforeCreate(keepLang: string): void {
+  while (workerPools.size >= MAX_OCR_LANG_POOLS) {
+    const victim = [...workerPools.entries()]
+      .filter(
+        ([lang, pool]) =>
+          lang !== keepLang && pool.pending.every((count) => count === 0)
+      )
+      .sort((a, b) => a[1].lastUsed - b[1].lastUsed)[0];
+    if (!victim) return; // Every pool is busy; allow a temporary overshoot.
+    workerPools.delete(victim[0]);
+    void terminateWorkerPool(victim[1]);
+  }
+}
+
+/** Trims finished pages back down to the resident-language budget. */
+function enforceOcrPoolBudget(): void {
+  while (workerPools.size > MAX_OCR_LANG_POOLS) {
+    const victim = [...workerPools.entries()]
+      .filter(([, pool]) => pool.pending.every((count) => count === 0))
+      .sort((a, b) => a[1].lastUsed - b[1].lastUsed)[0];
+    if (!victim) return;
+    workerPools.delete(victim[0]);
+    void terminateWorkerPool(victim[1]);
+  }
+}
+
 function getTessWorker(lang: string, slot = 0): Promise<Worker> {
+  if (!workerPools.has(lang)) {
+    evictIdlePoolsBeforeCreate(lang);
+  }
   const pool = getWorkerPool(lang);
+  pool.lastUsed = Date.now();
   let existing = pool.workers[slot];
   if (!existing) {
     const created = createWorker(lang, 1, {
@@ -1956,42 +2020,76 @@ async function recognizeBubble(
   }
 
   const probes: Array<{ tess: string; script: "ja" | "ko" | "zh" | "en"; isCJK: boolean }> = [
-    { tess: "kor", script: "ko", isCJK: false },
     { tess: "jpn", script: "ja", isCJK: true },
-    { tess: "chi_sim", script: "zh", isCJK: true },
     { tess: "eng", script: "en", isCJK: false },
+    { tess: "kor", script: "ko", isCJK: false },
+    { tess: "chi_sim", script: "zh", isCJK: true },
   ];
 
-  const results = await Promise.all(
-    probes.map(async (p) => {
-      try {
-        return await runWithWorker(p.tess, async (w) => {
-          await w.setParameters({ user_defined_dpi: "300", tessedit_pageseg_mode: PSM.SINGLE_BLOCK });
-          const res = await w.recognize(cropPng);
-          const text = cleanOCRText(res.data.text, p.isCJK, p.script === "en");
-          const detected = detectScriptFromText(text);
-          let score = res.data.confidence;
-          if (detected === p.script) score += 25;
-          if (!isValidDialogueText(text, res.data.confidence)) score -= 75;
-          // Strongly penalize CJK+Latin hallucination mixes so pure English wins cleanly
-          const latinCnt = (text.match(/[a-zA-Z]/g) || []).length;
-          const cjkCnt = (text.match(/[\u3040-\u9fff\uac00-\ud7af]/g) || []).length;
-          if (latinCnt >= 2 && cjkCnt >= 1) score -= 85;
-          return {
-            text,
-            confidence: res.data.confidence,
-            script: detected || p.script,
-            score,
-          };
-        });
-      } catch {
-        return { text: "", confidence: 0, script: p.script, score: -100 };
-      }
-    })
-  );
+  let best: {
+    text: string;
+    confidence: number;
+    script: "ja" | "ko" | "zh" | "en";
+    score: number;
+  } | null = null;
 
-  results.sort((a, b) => b.score - a.score);
-  return results[0];
+  // Probe languages one at a time. Loading all four models concurrently is
+  // what pushes small hosts over their memory limit; serial probe + LRU
+  // eviction keeps only the current model resident. A confident result in the
+  // model's own script stops the scan early, while ambiguous crops still get
+  // every language.
+  for (const p of probes) {
+    let candidate = {
+      text: "",
+      confidence: 0,
+      script: p.script as "ja" | "ko" | "zh" | "en",
+      detected: null as "ja" | "ko" | "zh" | "en" | null,
+      score: -100,
+    };
+    try {
+      candidate = await runWithWorker(p.tess, async (w) => {
+        await w.setParameters({ user_defined_dpi: "300", tessedit_pageseg_mode: PSM.SINGLE_BLOCK });
+        const res = await w.recognize(cropPng);
+        const text = cleanOCRText(res.data.text, p.isCJK, p.script === "en");
+        const detected = detectScriptFromText(text);
+        let score = res.data.confidence;
+        if (detected === p.script) score += 25;
+        if (!isValidDialogueText(text, res.data.confidence)) score -= 75;
+        // Strongly penalize CJK+Latin hallucination mixes so pure English wins cleanly
+        const latinCnt = (text.match(/[a-zA-Z]/g) || []).length;
+        const cjkCnt = (text.match(/[\u3040-\u9fff\uac00-\ud7af]/g) || []).length;
+        if (latinCnt >= 2 && cjkCnt >= 1) score -= 85;
+        return {
+          text,
+          confidence: res.data.confidence,
+          script: detected || p.script,
+          detected,
+          score,
+        };
+      });
+    } catch {
+      // Leave the zero candidate in place when this model cannot load.
+    }
+
+    if (!best || candidate.score > best.score) {
+      best = {
+        text: candidate.text,
+        confidence: candidate.confidence,
+        script: candidate.script,
+        score: candidate.score,
+      };
+    }
+
+    if (
+      candidate.detected === p.script &&
+      candidate.confidence >= 80 &&
+      isValidDialogueText(candidate.text, candidate.confidence)
+    ) {
+      break;
+    }
+  }
+
+  return best ?? { text: "", confidence: 0, script: "en", score: -100 };
 }
 
 /**
@@ -2714,6 +2812,12 @@ function parseGoogleTranslationPayload(json: any): {
  * Tries several zero-key engines in order and validates the output script so a
  * rate-limited provider can never put Chinese text in a Spanish bubble, etc.
  */
+function translationDebugLog(...args: unknown[]): void {
+  if (process.env.HIMARI_TRANSLATE_DEBUG === "1") {
+    console.warn("[himari-translate]", ...args);
+  }
+}
+
 async function translateFreeUnlimitedInner(
   text: string,
   sourceLang: string,
@@ -2755,7 +2859,16 @@ async function translateFreeUnlimitedInner(
 
   const accept = (candidate: string): string | null => {
     const cleaned = sanitizeTranslatedText(candidate, targetBase);
-    if (!isAcceptableTranslation(cleaned, cleanInput, normTarget)) return null;
+    if (!isAcceptableTranslation(cleaned, cleanInput, normTarget)) {
+      translationDebugLog(
+        "rejected",
+        `${sourceBase}->${targetBase}`,
+        JSON.stringify(cleanInput.slice(0, 120)),
+        "=>",
+        JSON.stringify(cleaned.slice(0, 120))
+      );
+      return null;
+    }
     return cleaned;
   };
 
@@ -2789,6 +2902,7 @@ async function translateFreeUnlimitedInner(
         );
 
         if (!result.ok) {
+          translationDebugLog("google non-ok", host, result.status);
           if (result.status === 429 || result.status === 403 || result.status === 400) {
             coolProvider("google", 90_000);
           }
@@ -2841,7 +2955,10 @@ async function translateFreeUnlimitedInner(
         const chosen = accept(raw);
         if (chosen) return commit(chosen, detectedLang);
       } else if (result.status === 429 || result.status === 403) {
+        translationDebugLog("clients5 non-ok", result.status);
         coolProvider("clients5", 90_000);
+      } else {
+        translationDebugLog("clients5 non-ok", result.status);
       }
     } catch (err) {
       if (signal?.aborted) throw abortError(signal);
@@ -2866,7 +2983,10 @@ async function translateFreeUnlimitedInner(
           throwIfAborted(signal);
           const res = await fetch(mmUrl, { signal: mergeAbortSignals(9000, signal) });
           if (res.status === 429) return { throttled: true, json: null };
-          if (!res.ok) return { throttled: false, json: null };
+          if (!res.ok) {
+            translationDebugLog("mymemory non-ok", res.status);
+            return { throttled: false, json: null };
+          }
           const json = await res.json();
           return { throttled: json?.quotaFinished === true, json };
         });
@@ -2935,8 +3055,11 @@ async function translateFreeUnlimitedInner(
           const chosen = accept(result.json.translation);
           if (chosen) return commit(chosen, result.json.info?.detectedLanguage || undefined);
         } else if (result.status === 429) {
+          translationDebugLog("lingva non-ok", host, result.status);
           coolProvider("lingva", 90_000);
           break;
+        } else {
+          translationDebugLog("lingva non-ok", host, result.status);
         }
       } catch (err) {
         if (signal?.aborted) throw abortError(signal);
@@ -2957,6 +3080,8 @@ async function translateFreeUnlimitedInner(
         if (chosen) {
           return commit(chosen, result.json?.["source-language"] || undefined);
         }
+      } else {
+        translationDebugLog("ftapi non-ok", result.status);
       }
       if (result.status === 429) coolProvider("ftapi", 90_000);
     } catch (err) {
@@ -3217,6 +3342,26 @@ export async function translateMangaPageFree(
   sourceLanguage = "auto",
   signal?: AbortSignal
 ): Promise<TranslationPipelineResult> {
+  try {
+    return await translateMangaPageFreeInner(
+      imgBuffer,
+      targetLanguage,
+      sourceLanguage,
+      signal
+    );
+  } finally {
+    // Release language models that are no longer resident by budget instead
+    // of keeping every language ever seen until the process restarts.
+    enforceOcrPoolBudget();
+  }
+}
+
+async function translateMangaPageFreeInner(
+  imgBuffer: Buffer,
+  targetLanguage: string,
+  sourceLanguage = "auto",
+  signal?: AbortSignal
+): Promise<TranslationPipelineResult> {
   const targetCode = resolveTargetCode(targetLanguage);
   const timingStart = Date.now();
   throwIfAborted(signal);
@@ -3250,9 +3395,10 @@ export async function translateMangaPageFree(
     throwIfAborted(signal);
 
     if (!isValidDialogueText(ocr.text, ocr.confidence, cand.isDark, cand.isColored)) {
-      // If the page language lock was wrong (or the bubble is rotated / a
-      // different script), try the opposite orientation and then full auto
-      // detection before giving up on the bubble.
+      // If the bubble is rotated, try the opposite orientation before giving
+      // up on it. Do not re-probe every language here: the initial "auto"
+      // call already probes them, and re-probing for every ambiguous bubble
+      // loads all Tesseract models at once (fatal on 512 MB hosts).
       const altOrientation = cand.orientation === "vertical" ? "horizontal" : "vertical";
       const alt = await recognizeBubble(cropPng, hint, altOrientation).catch(() => null);
       if (
@@ -3261,17 +3407,6 @@ export async function translateMangaPageFree(
         alt.confidence >= ocr.confidence
       ) {
         ocr = alt;
-      }
-
-      if (!isValidDialogueText(ocr.text, ocr.confidence, cand.isDark, cand.isColored)) {
-        const auto = await recognizeBubble(cropPng, "auto", cand.orientation).catch(() => null);
-        if (
-          auto &&
-          isValidDialogueText(auto.text, auto.confidence, cand.isDark, cand.isColored) &&
-          auto.confidence >= ocr.confidence
-        ) {
-          ocr = auto;
-        }
       }
     }
 
