@@ -256,8 +256,10 @@ function closeBrowserNow(): void {
 
 function scheduleBrowserIdleClose(): void {
   // On memory-constrained hosts (for example a 512 MB free instance) Chromium
-  // must not stay resident while Tesseract workers load for translation.
-  if (process.env.HIMARI_KEEP_BROWSER === "0") {
+  // must not stay resident while Tesseract workers load for translation. The
+  // signing keys are cached for 30 minutes, so closing it after each harvest
+  // costs almost nothing. Opt into a warm browser with HIMARI_KEEP_BROWSER=1.
+  if (process.env.HIMARI_KEEP_BROWSER !== "1") {
     closeBrowserNow();
     return;
   }

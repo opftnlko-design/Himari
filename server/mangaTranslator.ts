@@ -2860,12 +2860,13 @@ async function translateFreeUnlimitedInner(
   const accept = (candidate: string): string | null => {
     const cleaned = sanitizeTranslatedText(candidate, targetBase);
     if (!isAcceptableTranslation(cleaned, cleanInput, normTarget)) {
+      // Do not log dialogue content in production; lengths are enough to spot
+      // a provider returning empty or truncated text.
       translationDebugLog(
         "rejected",
         `${sourceBase}->${targetBase}`,
-        JSON.stringify(cleanInput.slice(0, 120)),
-        "=>",
-        JSON.stringify(cleaned.slice(0, 120))
+        `input:${cleanInput.length} chars`,
+        `output:${cleaned.length} chars`
       );
       return null;
     }
