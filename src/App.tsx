@@ -428,10 +428,19 @@ export default function App() {
       if (newPages.length === 0) return;
 
       const hadPages = pagesRef.current.length > 0;
+      const langName = LANGUAGE_NAME_MAP[targetLanguage] || "English";
+      const effectiveSource =
+        sourceLanguage === "auto" ? sourceHint : sourceLanguage;
+      const sameLanguage = Boolean(
+        effectiveSource &&
+          effectiveSource.split("-")[0].toLowerCase() ===
+            targetLanguage.split("-")[0].toLowerCase()
+      );
       const formatted: MangaPage[] = newPages.map((page) => ({
         ...page,
-        isTranslating: true,
-        isTranslated: false,
+        isTranslating: !sameLanguage,
+        isTranslated: sameLanguage,
+        ...(sameLanguage ? { translatedTo: langName } : {}),
       }));
 
       setPages((prev) => [...prev, ...formatted]);
@@ -444,6 +453,22 @@ export default function App() {
 
       const token = ++batchTokenRef.current;
       lockedSourceRef.current = sourceHint || null;
+
+      // The chapter is already in the reader's target language. Skip OCR and
+      // provider calls entirely and present the original pages; the free-tier
+      // backend should not spend a minute per unchanged page.
+      if (sameLanguage) {
+        if (!hadPages) {
+          setChapterRun({
+            token,
+            startedAt: Date.now(),
+            finishedAt: Date.now(),
+            pageCount: formatted.length,
+          });
+        }
+        return;
+      }
+
       // Include every page that is not already translated, including pages that
       // were mid-flight when the previous batch got cancelled, so nothing is
       // left permanently stuck in the queue.
