@@ -242,7 +242,25 @@ let keysHarvest: Promise<MangaFireKeys> | null = null;
 const MANGAFIRE_KEY_TTL_MS = 30 * 60 * 1000;
 const MANGAFIRE_BROWSER_IDLE_MS = 5 * 60 * 1000;
 
+function closeBrowserNow(): void {
+  if (browserIdleTimer) {
+    clearTimeout(browserIdleTimer);
+    browserIdleTimer = null;
+  }
+  const browser = browserInstance;
+  browserInstance = null;
+  if (browser?.isConnected()) {
+    void browser.close().catch(() => undefined);
+  }
+}
+
 function scheduleBrowserIdleClose(): void {
+  // On memory-constrained hosts (for example a 512 MB free instance) Chromium
+  // must not stay resident while Tesseract workers load for translation.
+  if (process.env.HIMARI_KEEP_BROWSER === "0") {
+    closeBrowserNow();
+    return;
+  }
   if (browserIdleTimer) clearTimeout(browserIdleTimer);
   browserIdleTimer = setTimeout(() => {
     browserIdleTimer = null;
