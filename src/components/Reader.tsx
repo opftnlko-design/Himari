@@ -79,7 +79,7 @@ const BubbleTextOverlay: React.FC<BubbleTextOverlayProps> = ({
     let disposed = false;
     let rafA = 0;
     let rafB = 0;
-    let settleTimer: number | undefined;
+    let settleTimers: number[] = [];
 
     const fitText = () => {
       if (container.clientWidth <= 4 || container.clientHeight <= 4) return;
@@ -146,23 +146,35 @@ const BubbleTextOverlay: React.FC<BubbleTextOverlayProps> = ({
       setFittedSize(best);
     };
 
-    // A layout effect or ResizeObserver can fire while a sidebar is animating
-    // or before the page image has decoded to its final size. Fitting once at
-    // that moment can leave the translated text overflowing the bubble, so
-    // re-check after the frame and once more after the resize settles.
-    const scheduleFit = () => {
-      if (disposed) return;
+    const clearScheduledFits = () => {
       if (rafA) cancelAnimationFrame(rafA);
       if (rafB) cancelAnimationFrame(rafB);
-      if (settleTimer !== undefined) window.clearTimeout(settleTimer);
+      rafA = 0;
+      rafB = 0;
+      for (const timer of settleTimers) window.clearTimeout(timer);
+      settleTimers = [];
+    };
+
+    // A layout effect or ResizeObserver can fire while the page image is still
+    // decoding, webfonts are swapping in, or a responsive panel is moving.
+    // Fitting once at that moment can leave the translated text overflowing,
+    // so retry through the whole settling window and let the last stable
+    // layout win.
+    const scheduleFit = () => {
+      if (disposed) return;
+      clearScheduledFits();
       rafA = window.requestAnimationFrame(() => {
         rafB = window.requestAnimationFrame(() => {
           if (!disposed) fitText();
         });
       });
-      settleTimer = window.setTimeout(() => {
-        if (!disposed) fitText();
-      }, 220);
+      for (const delay of [120, 350, 800, 1600, 3200]) {
+        settleTimers.push(
+          window.setTimeout(() => {
+            if (!disposed) fitText();
+          }, delay)
+        );
+      }
     };
 
     fitText();
@@ -170,6 +182,9 @@ const BubbleTextOverlay: React.FC<BubbleTextOverlayProps> = ({
 
     const observer = new ResizeObserver(() => scheduleFit());
     observer.observe(container);
+    // Font swaps change the span's laid-out height without changing the
+    // bubble box, so watch the text itself as well.
+    observer.observe(span);
 
     // Re-fit once webfonts finish loading: measuring with a fallback font can
     // otherwise leave the final text slightly too large or too small.
@@ -183,9 +198,7 @@ const BubbleTextOverlay: React.FC<BubbleTextOverlayProps> = ({
 
     return () => {
       disposed = true;
-      if (rafA) cancelAnimationFrame(rafA);
-      if (rafB) cancelAnimationFrame(rafB);
-      if (settleTimer !== undefined) window.clearTimeout(settleTimer);
+      clearScheduledFits();
       observer.disconnect();
       document.fonts?.removeEventListener?.("loadingdone", onFontsLoaded);
     };

@@ -3419,10 +3419,12 @@ async function translateMangaPageFreeInner(
     }
 
     if (process.env.HIMARI_DEBUG === "1") {
+      // Keep dialogue out of production logs; lengths and geometry are enough
+      // to diagnose OCR failures without recording what a reader is viewing.
       console.log("[himari-debug] recognized", {
         orientation: cand.orientation,
         confidence: Math.round(ocr.confidence),
-        text: ocr.text,
+        chars: ocr.text.length,
         safeBox: [cand.safeMinX, cand.safeMinY, cand.safeMaxX, cand.safeMaxY],
         fontSize: cand.fontSize,
       });
