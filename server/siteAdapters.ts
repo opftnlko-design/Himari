@@ -19,6 +19,12 @@ export interface ExtractedChapter {
   images: string[];
   pageUrl: string;
   source: string;
+  /**
+   * Source language of the chapter's text (ISO 639-1) when the site knows it.
+   * The reader forwards this to OCR so a chapter that is already in English
+   * does not run multilingual language detection on every page.
+   */
+  language?: string;
 }
 
 const BROWSER_UA =
@@ -70,6 +76,15 @@ async function cachedChapter(
     });
   chapterInFlight.set(key, task);
   return task;
+}
+
+/** Tesseract/translation source codes the OCR pipeline understands directly. */
+const OCR_SOURCE_LANGUAGES = new Set(["ja", "ko", "zh", "en"]);
+
+function supportedSourceLanguage(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const base = raw.trim().toLowerCase().split("-")[0];
+  return OCR_SOURCE_LANGUAGES.has(base) ? base : undefined;
 }
 
 function uniqueHttpUrls(values: unknown[]): string[] {
@@ -211,6 +226,7 @@ async function extractMangaDexChapter(url: URL, chapterId: string): Promise<Extr
     images,
     pageUrl: `https://mangadex.org/chapter/${chapterId}`,
     source: "MangaDex",
+    language: supportedSourceLanguage(attributes?.translatedLanguage),
   };
 }
 
@@ -629,6 +645,9 @@ async function extractMangaFireChapter(
     images,
     pageUrl: `${MANGAFIRE_BASE}/title/${encodeURIComponent(reader.titleKey)}/${reader.kind}/${encodeURIComponent(reader.id)}`,
     source: "MangaFire",
+    // MangaFire's reader and API are English-first; other language paths fall
+    // through to the generic extractor instead of this adapter.
+    language: "en",
   };
 }
 

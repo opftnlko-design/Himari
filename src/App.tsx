@@ -421,7 +421,10 @@ export default function App() {
   );
 
   const handleAddPages = useCallback(
-    (newPages: Omit<MangaPage, "isTranslating" | "isTranslated">[]) => {
+    (
+      newPages: Omit<MangaPage, "isTranslating" | "isTranslated">[],
+      sourceHint?: string | null
+    ) => {
       if (newPages.length === 0) return;
 
       const hadPages = pagesRef.current.length > 0;
@@ -440,7 +443,7 @@ export default function App() {
       }
 
       const token = ++batchTokenRef.current;
-      lockedSourceRef.current = null;
+      lockedSourceRef.current = sourceHint || null;
       // Include every page that is not already translated, including pages that
       // were mid-flight when the previous batch got cancelled, so nothing is
       // left permanently stuck in the queue.
@@ -579,7 +582,11 @@ export default function App() {
         };
       });
 
-      handleAddPages(formattedPages);
+      const languageHint =
+        typeof data.language === "string" && /^(ja|ko|zh|en)$/i.test(data.language)
+          ? data.language.toLowerCase()
+          : null;
+      handleAddPages(formattedPages, languageHint);
     } catch (error: any) {
       console.error(error);
       throw new Error(

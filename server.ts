@@ -844,10 +844,24 @@ app.post("/api/extract-images", async (req, res) => {
       });
     }
 
+    // Prefer the document's declared language so the reader can skip
+    // multilingual OCR detection. AsuraScans-style readers are English-only.
+    const htmlLangMatch = rawHtml.match(/<html[^>]*\blang=["']([a-z-]{2,10})["']/i);
+    const declaredLanguage = htmlLangMatch
+      ? htmlLangMatch[1].toLowerCase().split("-")[0]
+      : "";
+    const asuraHost = /(^|\.)asura(scan|comic|\.gg)/i.test(validated.hostname);
+    const language = ["ja", "ko", "zh", "en"].includes(declaredLanguage)
+      ? declaredLanguage
+      : asuraHost
+        ? "en"
+        : undefined;
+
     return res.json({
       title,
       images: unique,
       pageUrl: validated.toString(),
+      language,
     });
   } catch (error) {
     console.error("Extract API error:", error);

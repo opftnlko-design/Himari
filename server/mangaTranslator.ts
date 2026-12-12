@@ -122,6 +122,12 @@ const TESS_CACHE_DIR =
 function getWorkerPool(lang: string): TessWorkerPool {
   let pool = workerPools.get(lang);
   if (!pool) {
+    // runWithWorker() resolves the pool before it calls getTessWorker(), so
+    // the budget must be enforced here or the cap is bypassed for every OCR
+    // task and every probed language stays resident.
+    if (workerPools.size >= MAX_OCR_LANG_POOLS) {
+      evictIdlePoolsBeforeCreate(lang);
+    }
     pool = {
       workers: new Array(OCR_WORKER_POOL_SIZE),
       queues: Array.from({ length: OCR_WORKER_POOL_SIZE }, () => Promise.resolve()),
@@ -179,9 +185,6 @@ function enforceOcrPoolBudget(): void {
 }
 
 function getTessWorker(lang: string, slot = 0): Promise<Worker> {
-  if (!workerPools.has(lang)) {
-    evictIdlePoolsBeforeCreate(lang);
-  }
   const pool = getWorkerPool(lang);
   pool.lastUsed = Date.now();
   let existing = pool.workers[slot];
